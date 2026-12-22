@@ -1,0 +1,188 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+
+% Include a figure if it exists, otherwise print a placeholder.
+% Paths are relative to notes/.
+\newcommand{\projectfigure}[1]{%
+  \IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}%
+  {\fbox{\parbox{0.9\linewidth}{\centering Figure not found:
+   \texttt{\detokenize{#1}}}}}}
+
+\title{Transit Photometry: A Learning Note on a Synthetic Experiment}
+\author{Dev\\ \small Second-year B.Sc.\ (Honours) Physics student}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent This undergraduate learning note documents version~1 of
+\texttt{transit-lab}. It uses \textbf{synthetic data only}: no TESS or other
+satellite data. It performs \textbf{no blind transit search}; the scripts use
+the injected transit timing. It is \textbf{not a discovery pipeline} and claims
+no research result. The initial code was written with AI assistance and is
+being studied line by line.
+\end{abstract}
+
+\section{Transit photometry overview}
+\emph{The ideas here are general; this project tests only a synthetic toy
+version of them.}
+
+Transit photometry measures a star's flux $F(t)$ against time. A body crossing
+the stellar disc blocks some light. For a uniform stellar disc and a dark
+planet lying wholly on it,
+\begin{equation}
+\delta = \frac{\Delta F}{F_0}
+       = \frac{\pi R_p^2}{\pi R_\star^2}
+       = \left(\frac{R_p}{R_\star}\right)^2 ,
+\end{equation}
+where $F_0$ is the out-of-transit flux. Limb darkening and grazing geometry
+modify this. An orbiting planet produces dips that repeat with period $P$, but
+repetition alone does not prove that a planet caused them.
+
+For a small planet on a central, circular orbit with $a \gg R_\star$, the
+crossing distance is about $2R_\star$ and the speed is $2\pi a/P$, so the
+duration is
+\begin{equation}
+T \approx \frac{P R_\star}{\pi a},
+\qquad
+a^3 \approx \frac{G M_\star P^2}{4\pi^2}.
+\end{equation}
+
+\begin{center}
+\begin{tabular}{@{}lp{0.68\linewidth}@{}}
+\toprule
+Confounder & How it can mislead \\
+\midrule
+Eclipsing binary & Two stars eclipse; depths may alternate or a secondary
+eclipse may appear. \\
+Grazing transit & A planet or star clips the limb, often giving a V shape. \\
+Blend & A nearby or background source shares the photometric aperture. \\
+Systematics & Pointing jitter, scattered light or edges near gaps alter flux. \\
+Asteroids & A crossing object can corrupt the background estimate and cause a
+false dip. \\
+Stellar variability & Spots, rotation or pulsation change the star's own flux. \\
+\bottomrule
+\end{tabular}
+\end{center}
+A V shape is a warning sign, not proof of an eclipsing binary.
+
+\section{General data-reduction process}
+\emph{This project applies only some of these steps, to synthetic data.}
+
+\begin{enumerate}
+\item \textbf{Time grid.} The cadence is the spacing between samples. Real data
+contain gaps and flagged or missing values.
+\item \textbf{Detrending.} If $F(t) = B(t)\,S(t) + n(t)$, with slow baseline
+$B$, transit signal $S$ and noise $n$, then dividing by an estimate $\hat B$
+gives $F/\hat B \approx S + n/B$. A poor $\hat B$ can distort the transit.
+\item \textbf{Phase folding.} With mid-transit time $t_0$, the time from the
+nearest transit is
+\begin{equation}
+\tau = \left[(t - t_0 + P/2) \bmod P\right] - P/2 .
+\end{equation}
+\item \textbf{Binning.} Points in small intervals of $\tau$ are combined to
+reduce scatter, at the cost of time resolution.
+\item \textbf{Search.} In a real survey $P$, $t_0$ and $T$ are unknown. They
+must be searched for, for example with Box Least Squares. There is no oracle
+mask that says which points are in transit.
+\end{enumerate}
+
+\section{Code walkthrough}
+\emph{All data below are synthetic, and the transit timing is known in
+advance.}
+
+Both scripts make a 27-day grid with 10-minute cadence (3888 points), using
+$t_0 = 1.2$\,d, $T = 0.12$\,d and $\delta = 0.01$. The model is
+\begin{equation}
+F_i = \left[1 - \delta\, s(\tau_i)\right]
+      \left[1 + 0.005 \sin\!\left(\frac{2\pi t_i}{11\,\mathrm{d}}\right)\right]
+      + n_i ,
+\qquad n_i \sim \mathcal{N}(0,\,0.002^2).
+\end{equation}
+The sinusoid imitates slow variability. The random seed is 42.
+
+\subsection{Baseline}
+\texttt{running\_median} takes the median of up to $2\times72+1 = 145$ samples,
+about one day. Windows are shorter at the two ends. The detrended flux is
+\texttt{flat = flux / baseline}. (\texttt{milestone1.py} writes the same
+calculation inline rather than as a named function.)
+
+\subsection{\texttt{milestone1.py}: box transit, \texorpdfstring{$P=3.5$}{P=3.5}\,d}
+The shape is $s = 1$ for $|\tau| < T/2$ and $0$ otherwise. The Boolean mask
+\texttt{in\_tr} records this known condition. The script computes
+\begin{align}
+\sigma &= \mathrm{std}(\texttt{flat[\char`\~in\_tr]}), \\
+\hat\delta &= \mathrm{median}(\texttt{flat[\char`\~in\_tr]})
+            - \mathrm{median}(\texttt{flat[in\_tr]}), \\
+\mathrm{SNR} &\approx \frac{\hat\delta}{\sigma}\sqrt{N_{\mathrm{in}}} .
+\end{align}
+This SNR is a rough estimate. It assumes independent noise, ignores baseline
+uncertainty and applies a mean-based error formula to a median, so it is
+optimistic. It is not a detection significance from a search.
+
+\subsection{\texttt{exercise1.py}: box and V, \texorpdfstring{$P=3.51$}{P=3.51}\,d}
+The function \texttt{fold(t)} implements the folding equation. With
+$x = |\tau|/(T/2)$, the two shapes for $x<1$ are
+\begin{equation}
+s_{\texttt{box}} = 1, \qquad s_{\texttt{vee}} = 1 - x,
+\end{equation}
+and both are zero for $x \geq 1$. Both cases share the same trend and noise.
+Folded data are shown in 12-minute median bins over $\pm 3.6$\,h.
+
+The baseline level is the median for $x \geq 1$. The \texttt{core} depth uses
+$x < 0.5$ and the \texttt{wings} depth uses $0.5 \leq x < 1$. For noiseless,
+uniformly sampled shapes with a perfect baseline,
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Shape & Core & Wings & Core/wings \\
+\midrule
+Box & $\delta$ & $\delta$ & 1 \\
+V & $0.75\,\delta$ & $0.25\,\delta$ & 3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+This is a controlled shape comparison. The V is a drawn triangle, not a
+physical model of an eclipsing binary.
+
+\section{Assumptions, limitations and next steps}
+\begin{itemize}
+\item \textbf{Synthetic only.} Noise is white and Gaussian; there are no gaps,
+outliers, instrumental effects, blends or limb darkening. Success here does not
+show that the method works on real data.
+\item \textbf{Oracle knowledge.} $P$, $t_0$ and $T$ are inputs. No blind search
+is performed.
+\item \textbf{Unmasked baseline.} In-transit points enter the running median,
+pulling it downward and tending to reduce the measured depth.
+\item \textbf{Period mismatch.} The scripts use $3.5$ and $3.51$\,d, so their
+numbers are not a like-for-like comparison. At $3.5$\,d the period is exactly
+504 cadences, so transits repeat the same sampling phases; $3.51$\,d varies
+them.
+\item \textbf{Empty bins.} A different period, cadence, bin width or data gap
+could leave a bin empty, giving a warning and a \texttt{NaN}. The code does not
+check for this.
+\end{itemize}
+
+\noindent\textbf{Next steps (still synthetic):} mask known transits when
+estimating the baseline; compare window lengths; use one common period for
+comparisons; guard empty bins; then add correlated noise and gaps.
+
+\subsection*{Figures (synthetic data)}
+\begin{figure}[htbp]
+\centering
+\projectfigure{../figures/milestone1.png}
+\caption{Synthetic raw flux with running-median baseline (top) and detrended
+flux (bottom).}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\projectfigure{../figures/exercise1.png}
+\caption{Synthetic folded light curves: box (left) and V-shaped (right).}
+\end{figure}
+
+\end{document}
